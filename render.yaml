@@ -20,14 +20,8 @@ services:
     runtime: python
     region: oregon
     plan: free                       # free tier; upgrade for production
-    buildCommand: ./build.sh
-    startCommand: >-
-      uvicorn app.main:app
-      --host 0.0.0.0
-      --port $PORT
-      --workers 2
-      --loop uvloop
-      --http httptools
+    buildCommand: chmod +x build.sh && ./build.sh
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
     envVars:
       # Render auto-populates the internal connection string from the
       # linked database.  The app's config.py rewrites the scheme to

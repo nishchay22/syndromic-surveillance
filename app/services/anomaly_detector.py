@@ -1,17 +1,24 @@
 """
-Anomaly Detection Service – Z-score surveillance with PyTorch backbone.
+Anomaly Detection Service – Z-score surveillance pipeline.
 
 This module implements a statistical anomaly detector that:
 
 1. Fetches the last *N* days of aggregated symptom frequencies from the
    database (async, non-blocking).
 2. Computes a rolling baseline (mean + variance) over the look-back
-   window using a lightweight PyTorch pipeline.
+   window.
 3. Calculates the Z-score for the **current day's** frequency.
 4. If Z > threshold, inserts an ``AnomalyAlert`` into the database.
 
-Heavy tensor operations are dispatched to a background thread via
+The compute function runs in a thread-pool executor via
 ``asyncio.to_thread`` so the event loop stays responsive.
+
+.. note::
+
+   The Z-score math uses **numpy** by default for a lightweight deployment
+   footprint (~50 MB vs ~300 MB for PyTorch).  To swap in a PyTorch
+   autoencoder or more sophisticated model, replace ``_compute_zscores``
+   with a torch-backed implementation — the interface is identical.
 """
 
 from __future__ import annotations
@@ -21,7 +28,6 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
-import torch
 from sqlalchemy import func, select, text
 
 from app.config import settings
@@ -32,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-#  PyTorch Z-score computation (runs in a thread-pool executor)
+#  Z-score computation (runs in a thread-pool executor)
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
@@ -54,33 +60,29 @@ def _compute_zscores(
 
     Notes
     -----
-    The function is deliberately pure-CPU so it can run on any machine.
-    Swap in a GPU tensor and a trained autoencoder for production-grade
-    anomaly detection – the interface stays the same.
+    Drop-in replaceable with a PyTorch / autoencoder implementation.
+    Just keep the same ``(ndarray) -> (z, mean, std)`` signature.
     """
-    tensor = torch.tensor(daily_counts, dtype=torch.float32)
+    baseline = daily_counts[:-1].astype(np.float64)
+    current = float(daily_counts[-1])
 
-    # Baseline = everything *except* the current day
-    baseline = tensor[:-1]
-    current = tensor[-1]
-
-    mean = torch.mean(baseline)
-    std = torch.std(baseline, correction=1)  # Bessel's correction
+    mean = float(np.mean(baseline))
+    std = float(np.std(baseline, ddof=1))  # Bessel's correction
 
     if std < 1e-9:
         # All baseline values identical → any deviation is infinite.
         z = float("inf") if current != mean else 0.0
     else:
-        z = float((current - mean) / std)
+        z = (current - mean) / std
 
     logger.debug(
         "Z-score calculation: current=%.1f, mean=%.2f, std=%.2f → z=%.3f",
-        current.item(),
-        mean.item(),
-        std.item(),
+        current,
+        mean,
+        std,
         z,
     )
-    return z, float(mean.item()), float(std.item())
+    return z, mean, std
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

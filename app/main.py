@@ -40,14 +40,24 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     """Startup / shutdown lifecycle hook.
 
     On startup:
-      - Create database tables if they don't exist (dev convenience).
+      - Attempt to create database tables (non-fatal if DB is unavailable).
 
     On shutdown:
       - Dispose the SQLAlchemy connection pool cleanly.
     """
     logger.info("🚀 Starting %s …", settings.project_name)
-    await create_tables()
-    logger.info("✅ Database tables ensured.")
+    try:
+        await create_tables()
+        logger.info("✅ Database tables ensured.")
+    except Exception as exc:
+        # Don't crash the process if the DB isn't reachable yet.
+        # The app can still serve /health and will connect on first request.
+        logger.warning(
+            "⚠️  Could not reach database during startup (%s: %s). "
+            "Tables will be created on first successful connection.",
+            type(exc).__name__,
+            exc,
+        )
     yield
     logger.info("🛑 Shutting down …")
     await dispose_engine()
